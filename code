@@ -1,0 +1,556 @@
+import { useState, useCallback, useRef } from "react";
+
+// ── ダミーデータ ──────────────────────────────────────────
+const PROJECTS_DATA = [
+  { id: "p1", name: "Webリニューアル", color: "#6366f1", icon: "🌐" },
+  { id: "p2", name: "マーケティング", color: "#f59e0b", icon: "📣" },
+  { id: "p3", name: "採用活動", color: "#10b981", icon: "👥" },
+];
+
+const GOOGLE_EVENTS = [
+  { id: "g1", title: "週次MTG", date: "2026-03-09", start: "10:00", end: "11:00", isAllDay: false },
+  { id: "g2", title: "クライアント打合せ", date: "2026-03-11", start: "14:00", end: "15:30", isAllDay: false },
+  { id: "g3", title: "祝日", date: "2026-03-20", isAllDay: true },
+];
+
+const INITIAL_TASKS = [
+  { id: "t1", title: "トップページデザイン修正", status: "in_progress", project_id: "p1", schedule_type: "time_range", scheduled_date: "2026-03-09", start_time: "09:00", end_time: "12:00", priority: "high" },
+  { id: "t2", title: "コピーライティング", status: "todo", project_id: "p2", schedule_type: "all_day", scheduled_date: "2026-03-10", priority: "medium" },
+  { id: "t3", title: "競合調査レポート", status: "idea", project_id: "p2", schedule_type: "none", priority: "low" },
+  { id: "t4", title: "採用ページ更新", status: "todo", project_id: "p3", schedule_type: "none", priority: "medium" },
+  { id: "t5", title: "レスポンシブ対応", status: "review", project_id: "p1", schedule_type: "time_range", scheduled_date: "2026-03-12", start_time: "13:00", end_time: "15:00", priority: "high" },
+  { id: "t6", title: "SNS投稿スケジュール", status: "idea", project_id: "p2", schedule_type: "none", priority: "low" },
+  { id: "t7", title: "面接官トレーニング", status: "todo", project_id: "p3", schedule_type: "none", priority: "medium" },
+  { id: "t8", title: "パフォーマンス改善", status: "idea", project_id: "p1", schedule_type: "none", priority: "urgent" },
+  { id: "t9", title: "メールテンプレート作成", status: "done", project_id: "p2", schedule_type: "all_day", scheduled_date: "2026-03-08", priority: "medium" },
+];
+
+const STATUSES = [
+  { id: "idea",        label: "アイデア",   icon: "💡", color: "#64748b" },
+  { id: "todo",        label: "未着手",     icon: "📋", color: "#38bdf8" },
+  { id: "in_progress", label: "進行中",     icon: "🔄", color: "#a78bfa" },
+  { id: "review",      label: "確認待ち",   icon: "👀", color: "#fbbf24" },
+  { id: "done",        label: "完了",       icon: "✅", color: "#34d399" },
+];
+
+const PRIORITY_CONFIG = {
+  urgent: { label: "緊急", color: "#f87171", dot: "#ef4444" },
+  high:   { label: "高",   color: "#fb923c", dot: "#f97316" },
+  medium: { label: "中",   color: "#fbbf24", dot: "#eab308" },
+  low:    { label: "低",   color: "#94a3b8", dot: "#64748b" },
+};
+
+// 2026年3月のカレンダー生成
+function buildCalendarDays(year, month) {
+  const firstDay = new Date(year, month - 1, 1);
+  const lastDay  = new Date(year, month, 0);
+  const startWd  = (firstDay.getDay() + 6) % 7; // 月曜始まり
+  const days = [];
+  for (let i = 0; i < startWd; i++) {
+    const d = new Date(year, month - 1, -startWd + i + 1);
+    days.push({ date: fmtDate(d), inMonth: false });
+  }
+  for (let d = 1; d <= lastDay.getDate(); d++) {
+    days.push({ date: `${year}-${String(month).padStart(2,"0")}-${String(d).padStart(2,"0")}`, inMonth: true });
+  }
+  while (days.length % 7 !== 0) {
+    const d = new Date(year, month, days.length - lastDay.getDate() - startWd + 1);
+    days.push({ date: fmtDate(d), inMonth: false });
+  }
+  return days;
+}
+function fmtDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+
+// ── メインコンポーネント ──────────────────────────────────
+export default function App() {
+  const [view, setView]           = useState("calendar"); // "calendar" | "kanban"
+  const [tasks, setTasks]         = useState(INITIAL_TASKS);
+  const [calView, setCalView]     = useState("month");    // "month" | "week"
+  const [dragging, setDragging]   = useState(null);       // { task, source }
+  const [dropTarget, setDropTarget] = useState(null);
+  const [modal, setModal]         = useState(null);       // task | "new"
+  const [newTitle, setNewTitle]   = useState("");
+  const [newProject, setNewProject] = useState("p1");
+  const [activeProject, setActiveProject] = useState("all");
+  const dragCounter = useRef(0);
+
+  const calDays = buildCalendarDays(2026, 3);
+  const today   = "2026-03-08";
+
+  const projectOf = (id) => PROJECTS_DATA.find(p => p.id === id);
+
+  const updateTask = useCallback((id, patch) => {
+    setTasks(ts => ts.map(t => t.id === id ? { ...t, ...patch } : t));
+  }, []);
+
+  const addTask = useCallback(() => {
+    if (!newTitle.trim()) return;
+    const t = {
+      id: `t${Date.now()}`, title: newTitle.trim(),
+      status: "idea", project_id: newProject,
+      schedule_type: "none", priority: "medium",
+    };
+    setTasks(ts => [...ts, t]);
+    setNewTitle(""); setModal(null);
+  }, [newTitle, newProject]);
+
+  // ── D&D ─────────────────────────────────────────────────
+  const onDragStart = (task, source) => {
+    setDragging({ task, source });
+    dragCounter.current = 0;
+  };
+
+  const onDragEnter = (target) => {
+    dragCounter.current++;
+    setDropTarget(target);
+  };
+
+  const onDragLeave = () => {
+    dragCounter.current--;
+    if (dragCounter.current <= 0) { dragCounter.current = 0; setDropTarget(null); }
+  };
+
+  const onDrop = (target) => {
+    dragCounter.current = 0;
+    setDropTarget(null);
+    if (!dragging) return;
+
+    // カレンダー日付セルへドロップ
+    if (target?.type === "day") {
+      updateTask(dragging.task.id, {
+        schedule_type: "all_day",
+        scheduled_date: target.date,
+        start_time: null, end_time: null,
+      });
+    }
+    // カンバン列へドロップ
+    if (target?.type === "status") {
+      updateTask(dragging.task.id, { status: target.status });
+    }
+    setDragging(null);
+  };
+
+  const onDragEnd = () => {
+    setDragging(null); setDropTarget(null); dragCounter.current = 0;
+  };
+
+  const unscheduled = tasks.filter(t => t.schedule_type === "none");
+  const filteredTasks = activeProject === "all" ? tasks : tasks.filter(t => t.project_id === activeProject);
+
+  return (
+    <div style={{ fontFamily: "'Inter', system-ui, sans-serif", background: "#070b14", minHeight: "100vh", color: "#e2e8f0", display: "flex", flexDirection: "column" }}
+      onDragOver={e => e.preventDefault()} onDragEnd={onDragEnd}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { width: 4px; height: 4px; }
+        ::-webkit-scrollbar-track { background: #070b14; }
+        ::-webkit-scrollbar-thumb { background: #1e2535; border-radius: 2px; }
+        @keyframes pop { 0%{transform:scale(0.95);opacity:0} 100%{transform:scale(1);opacity:1} }
+        .pop { animation: pop 0.18s ease; }
+        @keyframes shimmer { 0%{opacity:0.5} 50%{opacity:1} 100%{opacity:0.5} }
+        .drag-over { animation: shimmer 1s infinite; }
+        input:focus { outline: none !important; }
+        textarea:focus { outline: none !important; }
+        select:focus { outline: none !important; }
+        .task-card { transition: transform 0.12s, box-shadow 0.12s; cursor: grab; }
+        .task-card:hover { transform: translateY(-1px); box-shadow: 0 4px 20px rgba(0,0,0,0.4); }
+        .task-card:active { cursor: grabbing; }
+        .view-btn { background: transparent; border: none; cursor: pointer; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; transition: all 0.15s; }
+        .nav-link { background: transparent; border: none; cursor: pointer; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; transition: all 0.15s; display:flex; align-items:center; gap:6px; }
+        .nav-link:hover { background: rgba(255,255,255,0.05); }
+        .proj-chip { border: none; cursor: pointer; padding: 5px 12px; border-radius: 20px; font-size: 11px; font-weight: 600; transition: all 0.15s; }
+      `}</style>
+
+      {/* ── Topbar ── */}
+      <header style={{ background: "#040710", borderBottom: "1px solid #111827", padding: "0 20px", display: "flex", alignItems: "center", gap: 0, height: 52, flexShrink: 0 }}>
+        <div style={{ fontWeight: 700, fontSize: 15, color: "#fff", marginRight: 28, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 18 }}>⚡</span> TaskFlow
+        </div>
+
+        {/* Nav */}
+        {[["calendar","📅","カレンダー"],["kanban","🗂","カンバン"]].map(([v, ic, lb]) => (
+          <button key={v} className="nav-link"
+            style={{ color: view === v ? "#e2e8f0" : "#64748b", background: view === v ? "rgba(255,255,255,0.07)" : "transparent" }}
+            onClick={() => setView(v)}>
+            {ic} {lb}
+          </button>
+        ))}
+
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+          {/* プロジェクトフィルタ */}
+          <div style={{ display: "flex", gap: 4 }}>
+            <button className="proj-chip"
+              style={{ background: activeProject === "all" ? "#1e2535" : "transparent", color: activeProject === "all" ? "#e2e8f0" : "#64748b", border: "1px solid " + (activeProject === "all" ? "#334155" : "#1e2535") }}
+              onClick={() => setActiveProject("all")}>全て</button>
+            {PROJECTS_DATA.map(p => (
+              <button key={p.id} className="proj-chip"
+                style={{ background: activeProject === p.id ? p.color + "25" : "transparent", color: activeProject === p.id ? p.color : "#64748b", border: "1px solid " + (activeProject === p.id ? p.color + "60" : "#1e2535") }}
+                onClick={() => setActiveProject(p.id)}>{p.icon} {p.name}</button>
+            ))}
+          </div>
+          <button onClick={() => setModal("new")}
+            style={{ background: "#6366f1", border: "none", color: "#fff", padding: "7px 14px", borderRadius: 8, fontSize: 12, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5 }}>
+            ＋ 新規タスク
+          </button>
+          <div style={{ width: 30, height: 30, borderRadius: "50%", background: "linear-gradient(135deg,#6366f1,#a78bfa)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700 }}>
+            U
+          </div>
+        </div>
+      </header>
+
+      {/* ── CALENDAR VIEW ── */}
+      {view === "calendar" && (
+        <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
+          {/* Main calendar */}
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            {/* Cal header */}
+            <div style={{ padding: "12px 20px", borderBottom: "1px solid #111827", display: "flex", alignItems: "center", gap: 12, background: "#04080f", flexShrink: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 16, color: "#fff" }}>2026年 3月</div>
+              <div style={{ display: "flex", gap: 1, background: "#0d1220", borderRadius: 8, padding: 3 }}>
+                {[["month","月"],["week","週"]].map(([v,l]) => (
+                  <button key={v} className="view-btn"
+                    style={{ color: calView === v ? "#fff" : "#475569", background: calView === v ? "#1e2535" : "transparent" }}
+                    onClick={() => setCalView(v)}>{l}</button>
+                ))}
+              </div>
+              <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ width: 10, height: 10, borderRadius: 2, background: "#4285f4" }} />
+                <span style={{ fontSize: 11, color: "#475569" }}>Google予定（読み取り専用）</span>
+                <div style={{ width: 10, height: 10, borderRadius: 2, background: "#6366f1", marginLeft: 8 }} />
+                <span style={{ fontSize: 11, color: "#475569" }}>タスク</span>
+              </div>
+            </div>
+
+            {/* Month grid */}
+            {calView === "month" && (
+              <div style={{ flex: 1, overflow: "auto", padding: "0 12px 12px" }}>
+                {/* 曜日 */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 2, paddingTop: 8, paddingBottom: 4 }}>
+                  {["月","火","水","木","金","土","日"].map((d,i) => (
+                    <div key={d} style={{ textAlign: "center", fontSize: 11, color: i===5?"#38bdf8":i===6?"#f87171":"#475569", padding: "4px 0", fontWeight: 600 }}>{d}</div>
+                  ))}
+                </div>
+                {/* 日付グリッド */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 2 }}>
+                  {calDays.map(({ date, inMonth }) => {
+                    const dayTasks = filteredTasks.filter(t => t.scheduled_date === date);
+                    const dayGoogle = GOOGLE_EVENTS.filter(e => e.date === date);
+                    const isToday2 = date === today;
+                    const isOver = dropTarget?.type === "day" && dropTarget.date === date;
+                    const dow = new Date(date).getDay();
+
+                    return (
+                      <div key={date}
+                        onDragOver={e => e.preventDefault()}
+                        onDragEnter={() => onDragEnter({ type: "day", date })}
+                        onDragLeave={onDragLeave}
+                        onDrop={() => onDrop({ type: "day", date })}
+                        style={{
+                          minHeight: 90, borderRadius: 8, padding: "6px 6px 4px",
+                          background: isOver ? "rgba(99,102,241,0.12)" : isToday2 ? "rgba(99,102,241,0.06)" : inMonth ? "#080d18" : "#04070e",
+                          border: isOver ? "1.5px dashed #6366f1" : isToday2 ? "1px solid #6366f125" : "1px solid #0d1525",
+                          opacity: inMonth ? 1 : 0.35,
+                          transition: "all 0.12s",
+                        }}>
+                        {/* 日付番号 */}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                          <span style={{
+                            fontSize: 12, fontWeight: isToday2 ? 700 : 500,
+                            color: isToday2 ? "#fff" : dow===0?"#f87171":dow===6?"#38bdf8":"#64748b",
+                            background: isToday2 ? "#6366f1" : "transparent",
+                            width: 22, height: 22, borderRadius: "50%",
+                            display: "flex", alignItems: "center", justifyContent: "center",
+                          }}>{parseInt(date.slice(8))}</span>
+                          {isOver && <span style={{ fontSize: 9, color: "#6366f1" }}>ドロップ</span>}
+                        </div>
+
+                        {/* Google予定 */}
+                        {dayGoogle.map(e => (
+                          <div key={e.id} style={{ background: "#0c1a3a", border: "1px solid #1e3a5f", borderLeft: "2.5px solid #4285f4", borderRadius: 3, padding: "2px 5px", fontSize: 10, color: "#93c5fd", marginBottom: 2, display: "flex", alignItems: "center", gap: 3, overflow: "hidden" }}>
+                            <span style={{ opacity: 0.6, fontSize: 9 }}>G</span>
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.title}</span>
+                          </div>
+                        ))}
+
+                        {/* タスク */}
+                        {dayTasks.slice(0, 3).map(task => {
+                          const proj = projectOf(task.project_id);
+                          return (
+                            <div key={task.id}
+                              draggable
+                              onDragStart={() => onDragStart(task, "calendar")}
+                              className="task-card"
+                              onClick={() => setModal(task)}
+                              style={{ background: proj?.color + "18", borderLeft: `2.5px solid ${proj?.color}`, borderRadius: 3, padding: "2px 5px", fontSize: 10, color: "#e2e8f0", marginBottom: 2, display: "flex", alignItems: "center", gap: 3, overflow: "hidden" }}>
+                              <span style={{ color: STATUSES.find(s=>s.id===task.status)?.color, fontSize: 9 }}>●</span>
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{task.title}</span>
+                              {task.start_time && <span style={{ opacity: 0.5, marginLeft: "auto", whiteSpace: "nowrap" }}>{task.start_time.slice(0,5)}</span>}
+                            </div>
+                          );
+                        })}
+                        {dayTasks.length > 3 && <div style={{ fontSize: 9, color: "#475569", textAlign: "center" }}>+{dayTasks.length-3}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Week view */}
+            {calView === "week" && (
+              <div style={{ flex: 1, overflow: "auto", display: "flex" }}>
+                {/* 時間軸 */}
+                <div style={{ width: 44, flexShrink: 0, paddingTop: 40 }}>
+                  {Array.from({length: 24}, (_,h) => (
+                    <div key={h} style={{ height: 56, display: "flex", alignItems: "flex-start", justifyContent: "flex-end", paddingRight: 6, paddingTop: 2, fontSize: 10, color: "#334155" }}>
+                      {h > 0 ? `${String(h).padStart(2,"0")}:00` : ""}
+                    </div>
+                  ))}
+                </div>
+                {/* 7日分 */}
+                {calDays.slice(7,14).map(({ date }) => {
+                  const dow = new Date(date).getDay();
+                  const isToday2 = date === today;
+                  const dayTasks = filteredTasks.filter(t => t.scheduled_date === date && t.schedule_type === "time_range");
+                  const dayGoogle = GOOGLE_EVENTS.filter(e => e.date === date && !e.isAllDay);
+                  return (
+                    <div key={date} style={{ flex: 1, borderLeft: "1px solid #111827", position: "relative" }}>
+                      {/* Day header */}
+                      <div style={{ height: 40, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", borderBottom: "1px solid #111827", background: "#04080f", flexShrink: 0, position: "sticky", top: 0, zIndex: 10 }}>
+                        <span style={{ fontSize: 10, color: dow===0?"#f87171":dow===6?"#38bdf8":"#475569" }}>{["日","月","火","水","木","金","土"][dow]}</span>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: isToday2 ? "#fff" : "#94a3b8", background: isToday2 ? "#6366f1" : "transparent", width: 24, height: 24, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          {parseInt(date.slice(8))}
+                        </span>
+                      </div>
+                      {/* 時間スロット */}
+                      {Array.from({length: 24}, (_,h) => (
+                        <div key={h} style={{ height: 56, borderTop: "1px solid #0d1220", background: "transparent" }} />
+                      ))}
+                      {/* タスク絶対配置 */}
+                      {dayTasks.map(task => {
+                        const proj = projectOf(task.project_id);
+                        const [sh, sm] = (task.start_time||"00:00").split(":").map(Number);
+                        const [eh, em] = (task.end_time||"01:00").split(":").map(Number);
+                        const top = (sh + sm/60) * 56 + 40;
+                        const height = Math.max((eh + em/60 - sh - sm/60) * 56, 18);
+                        return (
+                          <div key={task.id} draggable onDragStart={() => onDragStart(task,"calendar")} onClick={() => setModal(task)}
+                            className="task-card"
+                            style={{ position: "absolute", top, left: 2, right: 2, height, background: proj?.color + "22", border: `1px solid ${proj?.color}50`, borderLeft: `3px solid ${proj?.color}`, borderRadius: 4, padding: "2px 6px", fontSize: 10, overflow: "hidden", cursor: "grab", zIndex: 5 }}>
+                            <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{task.title}</div>
+                            {height > 28 && <div style={{ color: "#94a3b8", fontSize: 9 }}>{task.start_time?.slice(0,5)}–{task.end_time?.slice(0,5)}</div>}
+                          </div>
+                        );
+                      })}
+                      {/* Google絶対配置 */}
+                      {dayGoogle.map(e => {
+                        const [sh] = e.start.split(":").map(Number);
+                        const [eh] = e.end.split(":").map(Number);
+                        const top = sh * 56 + 40;
+                        const height = Math.max((eh - sh) * 56, 18);
+                        return (
+                          <div key={e.id} style={{ position: "absolute", top, left: 2, right: 2, height, background: "#0c1a3a", border: "1px solid #1e3a5f", borderLeft: "3px solid #4285f4", borderRadius: 4, padding: "2px 6px", fontSize: 10, zIndex: 4 }}>
+                            <div style={{ color: "#93c5fd", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <span style={{ opacity: 0.6, fontSize: 9, marginRight: 3 }}>G</span>{e.title}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* ── Unscheduled panel ── */}
+          <div style={{ width: 220, borderLeft: "1px solid #111827", background: "#03060c", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+            <div style={{ padding: "12px 14px", borderBottom: "1px solid #111827" }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#fbbf24", letterSpacing: "0.08em", marginBottom: 2 }}>
+                📋 未スケジュール
+              </div>
+              <div style={{ fontSize: 10, color: "#334155" }}>{unscheduled.length}件 — カレンダーへドラッグ</div>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: "8px 10px" }}>
+              {unscheduled.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "32px 12px", color: "#334155", fontSize: 11 }}>🎉<br />全てスケジュール済み</div>
+              ) : unscheduled.map(task => {
+                const proj = projectOf(task.project_id);
+                const pri = PRIORITY_CONFIG[task.priority];
+                const isDragging2 = dragging?.task.id === task.id;
+                return (
+                  <div key={task.id} draggable onDragStart={() => onDragStart(task,"unscheduled")}
+                    className="task-card"
+                    style={{ background: "#080e1a", border: "1px solid #1e2535", borderLeft: `3px solid ${proj?.color}`, borderRadius: 6, padding: "8px 10px", marginBottom: 6, opacity: isDragging2 ? 0.3 : 1, transition: "opacity 0.15s" }}>
+                    <div style={{ fontSize: 12, color: "#e2e8f0", marginBottom: 4, lineHeight: 1.4 }}>{task.title}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <span style={{ fontSize: 9, background: proj?.color+"20", color: proj?.color, padding: "1px 5px", borderRadius: 3 }}>{proj?.icon} {proj?.name}</span>
+                      <span style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: pri.dot }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {dragging && (
+              <div style={{ padding: "10px 14px", borderTop: "1px solid #111827", fontSize: 10, color: "#6366f1", textAlign: "center", background: "#6366f108" }}>
+                📅 日付セルにドロップ
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── KANBAN VIEW ── */}
+      {view === "kanban" && (
+        <div style={{ flex: 1, overflow: "auto", padding: "16px 16px" }}>
+          <div style={{ display: "flex", gap: 10, height: "100%", minWidth: 900 }}>
+            {STATUSES.map(status => {
+              const colTasks = filteredTasks.filter(t => t.status === status.id);
+              const isOver = dropTarget?.type === "status" && dropTarget.status === status.id;
+              return (
+                <div key={status.id}
+                  onDragOver={e => e.preventDefault()}
+                  onDragEnter={() => onDragEnter({ type: "status", status: status.id })}
+                  onDragLeave={onDragLeave}
+                  onDrop={() => onDrop({ type: "status", status: status.id })}
+                  style={{ flex: 1, minWidth: 160, display: "flex", flexDirection: "column" }}>
+                  {/* Column header */}
+                  <div style={{ padding: "10px 12px", marginBottom: 8, borderRadius: 8, background: status.color + "12", border: `1px solid ${status.color}25` }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span>{status.icon}</span>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: status.color }}>{status.label}</span>
+                      <span style={{ marginLeft: "auto", fontSize: 11, background: status.color + "25", color: status.color, width: 20, height: 20, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{colTasks.length}</span>
+                    </div>
+                  </div>
+
+                  {/* Drop zone */}
+                  <div style={{ flex: 1, borderRadius: 8, padding: 6, background: isOver ? status.color + "08" : "transparent", border: isOver ? `1.5px dashed ${status.color}60` : "1.5px dashed transparent", transition: "all 0.12s", minHeight: 200 }}
+                    className={isOver ? "drag-over" : ""}>
+                    {colTasks.map(task => {
+                      const proj = projectOf(task.project_id);
+                      const pri  = PRIORITY_CONFIG[task.priority];
+                      const isDragging2 = dragging?.task.id === task.id;
+                      return (
+                        <div key={task.id} draggable
+                          onDragStart={() => onDragStart(task,"kanban")}
+                          onClick={() => setModal(task)}
+                          className="task-card"
+                          style={{ background: "#07101e", border: "1px solid #1e2535", borderRadius: 8, padding: "10px 12px", marginBottom: 8, opacity: isDragging2 ? 0.25 : 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 500, color: "#e2e8f0", lineHeight: 1.4, marginBottom: 8 }}>{task.title}</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 9, background: proj?.color+"18", color: proj?.color, padding: "2px 6px", borderRadius: 3, fontWeight: 600 }}>{proj?.icon} {proj?.name}</span>
+                            {task.scheduled_date && (
+                              <span style={{ fontSize: 9, color: "#475569", marginLeft: "auto", display: "flex", alignItems: "center", gap: 2 }}>
+                                📅 {task.scheduled_date?.slice(5).replace("-","/")}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 4 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: "50%", background: pri.dot }} />
+                            <span style={{ fontSize: 9, color: "#475569" }}>{pri.label}優先度</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {isOver && (
+                      <div style={{ border: `2px dashed ${status.color}40`, borderRadius: 8, height: 60, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: status.color + "80" }}>
+                        ここにドロップ
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal ── */}
+      {modal && (
+        <div onClick={() => setModal(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, backdropFilter: "blur(4px)" }}>
+          <div onClick={e => e.stopPropagation()} className="pop"
+            style={{ background: "#080e1a", border: "1px solid #1e2535", borderRadius: 14, padding: 24, width: 400, maxWidth: "90vw", boxShadow: "0 24px 60px rgba(0,0,0,0.6)" }}>
+
+            {modal === "new" ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 700, color: "#fff", marginBottom: 18 }}>✨ 新規タスク</div>
+                <input value={newTitle} onChange={e => setNewTitle(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && addTask()}
+                  placeholder="タスクのタイトル..."
+                  style={{ width: "100%", background: "#0d1525", border: "1px solid #1e2535", borderRadius: 8, padding: "10px 12px", fontSize: 13, color: "#e2e8f0", marginBottom: 12 }} />
+                <select value={newProject} onChange={e => setNewProject(e.target.value)}
+                  style={{ width: "100%", background: "#0d1525", border: "1px solid #1e2535", borderRadius: 8, padding: "10px 12px", fontSize: 13, color: "#e2e8f0", marginBottom: 18 }}>
+                  {PROJECTS_DATA.map(p => <option key={p.id} value={p.id}>{p.icon} {p.name}</option>)}
+                </select>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button onClick={() => setModal(null)} style={{ background: "transparent", border: "1px solid #1e2535", color: "#94a3b8", padding: "8px 16px", borderRadius: 8, cursor: "pointer", fontSize: 12 }}>キャンセル</button>
+                  <button onClick={addTask} style={{ background: "#6366f1", border: "none", color: "#fff", padding: "8px 20px", borderRadius: 8, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>作成</button>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Task detail */}
+                {(() => {
+                  const task = modal;
+                  const proj = projectOf(task.project_id);
+                  const pri = PRIORITY_CONFIG[task.priority];
+                  const st = STATUSES.find(s => s.id === task.status);
+                  return (
+                    <>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 18 }}>
+                        <div style={{ width: 4, alignSelf: "stretch", borderRadius: 2, background: proj?.color, flexShrink: 0 }} />
+                        <div style={{ flex: 1 }}>
+                          <div style={{ fontSize: 16, fontWeight: 700, color: "#fff", marginBottom: 6 }}>{task.title}</div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 10, background: proj?.color+"20", color: proj?.color, padding: "2px 8px", borderRadius: 4, fontWeight: 600 }}>{proj?.icon} {proj?.name}</span>
+                            <span style={{ fontSize: 10, background: st?.color+"15", color: st?.color, padding: "2px 8px", borderRadius: 4 }}>{st?.icon} {st?.label}</span>
+                            <span style={{ fontSize: 10, background: "#1e2535", color: pri.color, padding: "2px 8px", borderRadius: 4 }}>● {pri.label}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Status changer */}
+                      <div style={{ marginBottom: 16 }}>
+                        <div style={{ fontSize: 11, color: "#475569", marginBottom: 8, fontWeight: 600 }}>ステータスを変更</div>
+                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                          {STATUSES.map(s => (
+                            <button key={s.id} onClick={() => { updateTask(task.id, { status: s.id }); setModal({ ...task, status: s.id }); }}
+                              style={{ background: task.status === s.id ? s.color+"25" : "transparent", border: `1px solid ${task.status === s.id ? s.color : "#1e2535"}`, color: task.status === s.id ? s.color : "#64748b", padding: "4px 10px", borderRadius: 6, fontSize: 11, cursor: "pointer", transition: "all 0.12s" }}>
+                              {s.icon} {s.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Schedule info */}
+                      <div style={{ background: "#0d1525", borderRadius: 8, padding: "12px 14px", marginBottom: 16 }}>
+                        <div style={{ fontSize: 11, color: "#475569", marginBottom: 6, fontWeight: 600 }}>スケジュール</div>
+                        {task.schedule_type === "none" && <div style={{ fontSize: 12, color: "#334155" }}>未設定 — カレンダーにドラッグして設定</div>}
+                        {task.schedule_type === "all_day" && <div style={{ fontSize: 12, color: "#38bdf8" }}>📅 {task.scheduled_date}（終日）</div>}
+                        {task.schedule_type === "time_range" && <div style={{ fontSize: 12, color: "#a78bfa" }}>⏰ {task.scheduled_date} {task.start_time?.slice(0,5)}〜{task.end_time?.slice(0,5)}</div>}
+                      </div>
+
+                      <div style={{ display: "flex", gap: 8, justifyContent: "space-between" }}>
+                        <button onClick={() => { updateTask(task.id, { schedule_type: "none", scheduled_date: null, start_time: null, end_time: null }); setModal(null); }}
+                          style={{ background: "transparent", border: "1px solid #374151", color: "#64748b", padding: "8px 14px", borderRadius: 8, cursor: "pointer", fontSize: 12 }}>
+                          スケジュール解除
+                        </button>
+                        <button onClick={() => setModal(null)}
+                          style={{ background: "#6366f1", border: "none", color: "#fff", padding: "8px 20px", borderRadius: 8, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                          閉じる
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
